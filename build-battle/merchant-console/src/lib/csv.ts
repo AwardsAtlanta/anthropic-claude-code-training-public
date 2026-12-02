@@ -1,13 +1,13 @@
 import { merchantById } from "@/data/merchants"
-import { Payment } from "@/data/types"
+import { Payment, PaymentFilters } from "@/data/types"
 import { formatMoney } from "./money"
 
 /**
  * CSV export for the payments table.
  *
- * The column set is fixed. Ops has asked for control over it — that is
- * NWP-101 — but today everyone gets every column, including the card
- * last four, whether or not the file is going to a merchant.
+ * Ops chooses the columns and the scope (NWP-101). Column names and scope
+ * arrive from the client, so the route validates them here against these
+ * allowlists before they reach the serializer or the filename.
  */
 
 export const EXPORT_COLUMNS = [
@@ -24,6 +24,57 @@ export const EXPORT_COLUMNS = [
 ] as const
 
 export type ExportColumn = (typeof EXPORT_COLUMNS)[number]
+
+/** What the export dialog starts with: everything except the card last four. */
+export const DEFAULT_EXPORT_COLUMNS: readonly ExportColumn[] = EXPORT_COLUMNS.filter(
+  (column) => column !== "last4",
+)
+
+export const EXPORT_SCOPES = ["current", "all"] as const
+
+export type ExportScope = (typeof EXPORT_SCOPES)[number]
+
+export type ParsedColumns =
+  | { ok: true; columns: ExportColumn[] }
+  | { ok: false; error: string }
+
+/**
+ * Validates client-supplied column names against EXPORT_COLUMNS. Keeps the
+ * requested order and drops repeats. An empty selection or any unknown name
+ * is an error, never an empty or partial file.
+ */
+export function parseExportColumns(requested: readonly string[]): ParsedColumns {
+  if (requested.length === 0) {
+    return { ok: false, error: "Choose at least one column to export." }
+  }
+
+  const columns: ExportColumn[] = []
+  for (const name of requested) {
+    if (!EXPORT_COLUMNS.includes(name as ExportColumn)) {
+      return { ok: false, error: "One or more columns are not available for export." }
+    }
+    if (!columns.includes(name as ExportColumn)) columns.push(name as ExportColumn)
+  }
+  return { ok: true, columns }
+}
+
+/** Missing means the default, "current". Anything else unknown is null. */
+export function parseExportScope(value: string | null): ExportScope | null {
+  if (value === null) return "current"
+  return EXPORT_SCOPES.includes(value as ExportScope) ? (value as ExportScope) : null
+}
+
+/**
+ * The scope part of the filename. Built only from allowlisted values:
+ * the status (already checked by parseFilters) or a fixed word. Search
+ * text and merchant ids never reach a filename.
+ */
+export function exportScopeLabel(scope: ExportScope, filters: PaymentFilters): string {
+  if (scope === "all") return "all"
+  if (filters.status && filters.status !== "all") return filters.status
+  if (filters.merchantId || filters.search || filters.from || filters.to) return "filtered"
+  return "all"
+}
 
 function escapeCell(value: string): string {
   if (/[",\n]/.test(value)) return `"${value.replace(/"/g, '""')}"`
@@ -66,6 +117,8 @@ export function toCsv(
   return [header, ...rows].join("\n")
 }
 
-export function exportFilename(date = new Date()): string {
-  return `payments-${date.toISOString().slice(0, 10)}.csv`
+export function exportFilename(date = new Date(), scopeLabel?: string): string {
+  const day = date.toISOString().slice(0, 10)
+  const label = scopeLabel?.replace(/[^a-z0-9_-]/gi, "")
+  return label ? `payments-${label}-${day}.csv` : `payments-${day}.csv`
 }

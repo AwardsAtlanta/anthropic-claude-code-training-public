@@ -1,25 +1,48 @@
 import { filterPayments, parseFilters, sortPayments } from "@/data/queries"
-import { exportFilename, toCsv } from "@/lib/csv"
-import { NextRequest } from "next/server"
+import {
+  exportFilename,
+  exportScopeLabel,
+  parseExportColumns,
+  parseExportScope,
+  toCsv,
+} from "@/lib/csv"
+import { NextRequest, NextResponse } from "next/server"
 
 /**
- * Exports the payments table as CSV.
+ * Exports payments as CSV.
  *
- * Honors the active filters and reuses the query builder, but the column set
- * and the scope are fixed. Giving ops control over both is NWP-101.
+ * Query params:
+ * - `columns` (repeated): which columns to include, in order. Required.
+ * - `scope`: `current` (default) keeps the active filters; `all` drops them.
+ * - the usual payment filters, read by parseFilters.
+ *
+ * Every row matching the scope is exported, not just one page of the table.
  */
 export function GET(request: NextRequest) {
-  const filters = parseFilters(request.nextUrl.searchParams)
-  const rows = sortPayments(
-    filterPayments(filters),
-    filters.sort,
-    filters.direction,
-  )
+  const params = request.nextUrl.searchParams
 
-  return new Response(toCsv(rows), {
+  const scope = parseExportScope(params.get("scope"))
+  if (!scope) return badRequest("Scope must be current or all.")
+
+  const parsed = parseExportColumns(params.getAll("columns"))
+  if (!parsed.ok) return badRequest(parsed.error)
+
+  const requested = parseFilters(params)
+  const filters =
+    scope === "all"
+      ? { ...requested, status: "all" as const, merchantId: undefined, search: undefined, from: undefined, to: undefined }
+      : requested
+
+  const rows = sortPayments(filterPayments(filters), filters.sort, filters.direction)
+
+  return new Response(toCsv(rows, parsed.columns), {
     headers: {
       "content-type": "text/csv; charset=utf-8",
-      "content-disposition": `attachment; filename="${exportFilename()}"`,
+      "content-disposition": `attachment; filename="${exportFilename(new Date(), exportScopeLabel(scope, filters))}"`,
     },
   })
+}
+
+function badRequest(message: string) {
+  return NextResponse.json({ error: message }, { status: 400 })
 }
